@@ -1,4 +1,3 @@
-
 import { useMemo, useState } from 'react'
 import {
   Activity,
@@ -22,6 +21,7 @@ import {
   askRepository,
   connectRepository,
   getRepositoryFile,
+  indexRepository,
   type RepositoryFile,
   type RepositoryFileContent,
   type RepositoryAnswer,
@@ -78,6 +78,11 @@ export default function App() {
   const [answer, setAnswer] = useState<RepositoryAnswer | null>(null)
   const [askError, setAskError] = useState('')
 
+  const [indexing, setIndexing] = useState(false)
+  const [indexingError, setIndexingError] = useState('')
+  const [indexingProgress, setIndexingProgress] = useState(0)
+  const [indexedChunks, setIndexedChunks] = useState(0)
+
   const filteredFiles = useMemo(() => {
     const query = search.trim().toLowerCase()
 
@@ -100,8 +105,11 @@ export default function App() {
     setError('')
     setFileError('')
     setAskError('')
+    setIndexingError('')
     setSelectedFile(null)
     setAnswer(null)
+    setIndexedChunks(0)
+    setIndexingProgress(0)
 
     try {
       const result = await connectRepository(path)
@@ -167,6 +175,35 @@ export default function App() {
       setAskError(getErrorMessage(err))
     } finally {
       setAsking(false)
+    }
+  }
+
+  async function handleIndexRepository() {
+    if (!connectedPath) {
+      setIndexingError('Please connect a repository first.')
+      return
+    }
+
+    setIndexing(true)
+    setIndexingError('')
+    setIndexingProgress(0)
+    setIndexedChunks(0)
+    setAnswer(null)
+    setAskError('')
+
+    try {
+      const result = await indexRepository(
+        connectedPath,
+        (chunksSaved) => {
+          setIndexingProgress(chunksSaved)
+        },
+      )
+
+      setIndexedChunks(result.chunksSaved)
+    } catch (err) {
+      setIndexingError(getErrorMessage(err))
+    } finally {
+      setIndexing(false)
     }
   }
 
@@ -613,6 +650,59 @@ export default function App() {
                     Connected: {connectedPath}
                   </div>
 
+                  {/* Repository indexing */}
+                  <div className="mb-5 rounded-xl border border-[var(--border)] bg-[var(--surface-hover)] p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-medium">
+                          Repository knowledge index
+                        </p>
+
+                        <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                          Index your source code before asking questions.
+                        </p>
+                      </div>
+
+                      <button
+                        onClick={() => void handleIndexRepository()}
+                        disabled={indexing}
+                        className="flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2.5 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {indexing ? (
+                          <>
+                            <Loader2 size={15} className="animate-spin" />
+                            Indexing...
+                          </>
+                        ) : (
+                          <>
+                            <Sparkles size={15} />
+                            {indexedChunks > 0
+                              ? 'Re-index repository'
+                              : 'Index repository'}
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    {indexing && (
+                      <p className="mt-3 text-xs text-[var(--text-secondary)]">
+                        {indexingProgress} chunks stored so far. Processing in small batches.
+                      </p>
+                    )}
+
+                    {!indexing && indexedChunks > 0 && !indexingError && (
+                      <p className="mt-3 text-xs text-[var(--accent)]">
+                        Indexing completed. {indexedChunks} chunks stored.
+                      </p>
+                    )}
+
+                    {indexingError && (
+                      <p className="mt-3 text-sm text-red-700">
+                        {indexingError}
+                      </p>
+                    )}
+                  </div>
+
                   <textarea
                     value={question}
                     onChange={(event) =>
@@ -635,7 +725,7 @@ export default function App() {
                   <div className="mt-3 flex justify-end">
                     <button
                       onClick={() => void handleAsk()}
-                      disabled={asking || !question.trim()}
+                      disabled={asking || indexing || !question.trim()}
                       className="flex items-center gap-2 rounded-lg bg-[var(--accent)] px-5 py-2.5 text-sm text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
                     >
                       {asking ? (
