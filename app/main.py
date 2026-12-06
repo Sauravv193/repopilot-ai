@@ -61,7 +61,63 @@ def repository_files(path: str):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+@app.get("/repository/file")
+def repository_file(path: str, filename: str):
+    try:
+        root = Path(path).resolve()
 
+        if not root.is_dir():
+            raise HTTPException(
+                status_code=400,
+                detail="Repository path is not a valid directory."
+            )
+
+        target = (root / filename).resolve()
+
+        if not target.is_relative_to(root):
+            raise HTTPException(
+                status_code=400,
+                detail="File must be inside the selected repository."
+            )
+
+        if not target.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail="File not found."
+            )
+
+        if target.suffix.lower() not in {
+            ".py", ".java", ".js", ".jsx", ".ts", ".tsx"
+        }:
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported source file type."
+            )
+
+        if target.stat().st_size > 100_000:
+            raise HTTPException(
+                status_code=400,
+                detail="File exceeds the 100 KB viewing limit."
+            )
+
+        content = target.read_text(encoding="utf-8")
+
+        return {
+            "filename": target.relative_to(root).as_posix(),
+            "size_bytes": target.stat().st_size,
+            "content": content,
+        }
+
+    except UnicodeDecodeError:
+        raise HTTPException(
+            status_code=400,
+            detail="File is not valid UTF-8 text."
+        )
+    except OSError:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not read the requested file."
+        )
 
 @app.get("/repository/contents")
 def repository_contents(path: str):
