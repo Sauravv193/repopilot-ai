@@ -6,6 +6,8 @@ const api = axios.create({
   timeout: 60000,
 })
 
+// Repository types
+
 export interface RepositoryFile {
   path: string
   size_bytes: number
@@ -22,6 +24,8 @@ export interface RepositoryFileContent {
   content: string
 }
 
+// Repository Q&A types
+
 export interface RepositorySource {
   file_path: string
   start_line: number
@@ -36,6 +40,8 @@ export interface RepositoryAnswer {
   sources: RepositorySource[]
   answer: string
 }
+
+// Indexing types
 
 interface RepositoryIndexCursor {
   start_after: string | null
@@ -57,12 +63,59 @@ export interface RepositoryIndexResult {
   chunksSaved: number
 }
 
-export async function checkBackend() {
+// Code review types
+
+export interface ReviewFinding {
+  severity: 'High' | 'Medium' | 'Low'
+  category: string
+  location: string
+  issue: string
+  evidence: string
+  explanation: string
+  suggested_fix: string
+}
+
+export interface StructuredReview {
+  summary: string
+  findings: ReviewFinding[]
+}
+
+export interface CodeReviewResponse {
+  filename: string
+  review: StructuredReview
+}
+
+// Test generation types
+
+export interface GeneratedTestsResponse {
+  filename: string
+  framework: string
+  generated_tests: string
+  executed: boolean
+}
+
+// Test execution types
+
+export interface TestExecutionResponse {
+  filename: string
+  passed: boolean
+  exit_code: number | null
+  timed_out: boolean
+  output: string
+}
+
+// Backend health
+
+export async function checkBackend(): Promise<{ status: string }> {
   const response = await api.get('/health')
   return response.data
 }
 
-export async function connectRepository(path: string) {
+// Repository connection
+
+export async function connectRepository(
+  path: string,
+): Promise<RepositoryFilesResponse> {
   const response = await api.get<RepositoryFilesResponse>(
     '/repository/files',
     { params: { path } },
@@ -71,10 +124,12 @@ export async function connectRepository(path: string) {
   return response.data
 }
 
+// Read a source file
+
 export async function getRepositoryFile(
   path: string,
   filename: string,
-) {
+): Promise<RepositoryFileContent> {
   const response = await api.get<RepositoryFileContent>(
     '/repository/file',
     { params: { path, filename } },
@@ -83,10 +138,12 @@ export async function getRepositoryFile(
   return response.data
 }
 
+// Ask questions about a repository
+
 export async function askRepository(
   path: string,
   question: string,
-) {
+): Promise<RepositoryAnswer> {
   const response = await api.post<RepositoryAnswer>(
     '/repository/ask',
     { path, question },
@@ -94,6 +151,8 @@ export async function askRepository(
 
   return response.data
 }
+
+// Index repository in resumable batches
 
 export async function indexRepository(
   path: string,
@@ -130,6 +189,10 @@ export async function indexRepository(
 
     const batch = response.data
 
+    if (!batch.repository_id) {
+      throw new Error('Backend did not return a repository ID.')
+    }
+
     repositoryId = batch.repository_id
     totalChunksSaved += batch.chunks_saved
 
@@ -159,13 +222,62 @@ export async function indexRepository(
   }
 
   if (!repositoryId) {
-    throw new Error('Backend did not return a valid repository ID.')
+    throw new Error('Indexing did not return a repository ID.')
   }
 
   return {
     repositoryId,
     chunksSaved: totalChunksSaved,
   }
+}
+
+// Structured AI code review
+
+export async function reviewCode(
+  filename: string,
+  code: string,
+): Promise<CodeReviewResponse> {
+  const response = await api.post<CodeReviewResponse>(
+    '/ai/review-structured',
+    { filename, code },
+  )
+
+  return response.data
+}
+
+// Generate unit tests
+
+export async function generateUnitTests(
+  filename: string,
+  code: string,
+): Promise<GeneratedTestsResponse> {
+  const response = await api.post<GeneratedTestsResponse>(
+    '/ai/generate-tests',
+    { filename, code },
+  )
+
+  return response.data
+}
+
+// Execute generated Python tests
+
+export async function runGeneratedTests(
+  path: string,
+  filename: string,
+  code: string,
+  generatedTests: string,
+) {
+  const response = await api.post<TestExecutionResponse>(
+    '/ai/run-tests',
+    {
+      path,
+      filename,
+      code,
+      generated_tests: generatedTests,
+    },
+  )
+
+  return response.data
 }
 
 export default api

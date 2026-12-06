@@ -36,7 +36,8 @@ class SemanticSearchRequest(BaseModel):
     limit: int = Field(default=5, ge=1, le=5)
 
 class RunTestsRequest(BaseModel):
-    filename: str = Field(min_length=1, max_length=104)
+    path: str = Field(min_length=1, max_length=1000)
+    filename: str = Field(min_length=1, max_length=300)
     code: str = Field(min_length=1, max_length=20_000)
     generated_tests: str = Field(min_length=1, max_length=20_000)
 
@@ -264,6 +265,7 @@ def ai_generate_tests(request: GenerateTestsRequest):
             status_code=502,
             detail="Test generation failed. Check the server logs and AI configuration.",
         ) from exc
+
 @app.post("/ai/run-tests")
 def run_generated_tests(request: RunTestsRequest):
     try:
@@ -271,6 +273,7 @@ def run_generated_tests(request: RunTestsRequest):
             filename=request.filename,
             code=request.code,
             generated_tests=request.generated_tests,
+            repo_path=request.path,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

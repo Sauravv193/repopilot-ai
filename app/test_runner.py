@@ -1,12 +1,13 @@
 
-"""Run AI-generated Python tests in a restricted Docker container."""
+"""Run generated Python tests against a repository in restricted Docker."""
 
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 DOCKER_IMAGE = "repopilot-test-runner:1.0"
@@ -15,12 +16,25 @@ MAX_SOURCE_CHARS = 20_000
 MAX_TEST_CHARS = 20_000
 MAX_OUTPUT_BYTES = 32_000
 
-# Permit only a simple Python module filename, never a path.
-PYTHON_FILENAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,99}\.py$")
+# Additional sandbox safeguards for repository source preparation.
+MAX_PROJECT_FILES = 2_000
+MAX_PROJECT_FILE_BYTES = 200_000
+MAX_PROJECT_BYTES = 20 * 1024 * 1024
+
+IGNORED_DIRS = {
+    ".git", ".venv", "venv", "node_modules", "__pycache__",
+    ".pytest_cache", ".mypy_cache", ".tox", "dist", "build",
+    ".idea", ".vscode", "coverage",
+}
+
+IGNORED_FILES = {
+    ".env", ".env.local", ".env.development", ".env.production",
+}
+
+PYTHON_PATH_RE = re.compile(r"^[A-Za-z0-9_./-]+\.py$")
 
 
 def _clean_generated_tests(tests: str) -> str:
-    """Remove a surrounding Markdown code fence, if present."""
     tests = tests.strip()
 
     if tests.startswith("```"):
@@ -31,8 +45,66 @@ def _clean_generated_tests(tests: str) -> str:
     return tests
 
 
+def _safe_relative_python_path(filename: str) -> Path:
+    """Validate a repository-relative Python source path."""
+    if not isinstance(filename, str) or not PYTHON_PATH_RE.fullmatch(filename):
+        raise ValueError("A valid repository-relative Python filename is required.")
+
+    normalized = filename.replace("\\", "/")
+    relative = PurePosixPath(normalized)
+
+    if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+        raise ValueError("Source filename must stay inside the repository.")
+
+    return Path(*relative.parts)
+
+
+def _prepare_python_project(repo_root: Path, workspace: Path) -> int:
+    """Copy Python source files only; never copy secrets or dependency folders."""
+    copied_files = 0
+    copied_bytes = 0
+
+    for source in sorted(repo_root.rglob("*.py")):
+        try:
+            relative = source.relative_to(repo_root)
+
+            if any(part in IGNORED_DIRS for part in relative.parts):
+                continue
+
+            if source.is_symlink() or not source.is_file():
+                continue
+
+            if source.name in IGNORED_FILES or source.name.startswith(".env"):
+                continue
+
+            size = source.stat().st_size
+            if size > MAX_PROJECT_FILE_BYTES:
+                continue
+
+            if copied_files >= MAX_PROJECT_FILES:
+                raise ValueError(
+                    f"Test workspace contains more than {MAX_PROJECT_FILES} Python files."
+                )
+
+            if copied_bytes + size > MAX_PROJECT_BYTES:
+                raise ValueError(
+                    "Python source files exceed the 20 MB test workspace safeguard."
+                )
+
+            destination = workspace / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+
+            copied_files += 1
+            copied_bytes += size
+
+        except (OSError, ValueError):
+            raise
+
+    return copied_files
+
+
 def _read_limited_output(pipe, output: bytearray) -> None:
-    """Drain output continuously but retain no more than MAX_OUTPUT_BYTES."""
     try:
         while True:
             chunk = pipe.read(4096)
@@ -50,40 +122,57 @@ def run_python_tests(
     filename: str,
     code: str,
     generated_tests: str,
+    repo_path: str,
 ) -> dict:
-    """Execute one Python module and its generated tests in Docker."""
+    """Execute generated tests with repository imports in an isolated container."""
 
-    if not isinstance(filename, str) or not PYTHON_FILENAME_RE.fullmatch(filename):
-        raise ValueError(
-            "filename must be a simple Python filename such as calculator.py"
-        )
+    relative_source = _safe_relative_python_path(filename)
+
+    if not isinstance(repo_path, str) or not repo_path.strip():
+        raise ValueError("Repository path is required to run project tests.")
+
+    repo_root = Path(repo_path).resolve()
+
+    if not repo_root.is_dir():
+        raise ValueError("Connected repository path is not a valid directory.")
 
     if not isinstance(code, str) or not code.strip():
-        raise ValueError("Source code cannot be empty")
+        raise ValueError("Source code cannot be empty.")
 
     if len(code) > MAX_SOURCE_CHARS:
-        raise ValueError(f"Source code exceeds {MAX_SOURCE_CHARS} characters")
+        raise ValueError(f"Source code exceeds {MAX_SOURCE_CHARS} characters.")
 
     if not isinstance(generated_tests, str):
-        raise ValueError("Generated tests must be text")
+        raise ValueError("Generated tests must be text.")
 
     tests = _clean_generated_tests(generated_tests)
 
     if not tests:
-        raise ValueError("Generated tests cannot be empty")
+        raise ValueError("Generated tests cannot be empty.")
 
     if len(tests) > MAX_TEST_CHARS:
-        raise ValueError(f"Generated tests exceed {MAX_TEST_CHARS} characters")
+        raise ValueError(f"Generated tests exceed {MAX_TEST_CHARS} characters.")
+
+    source_in_repo = (repo_root / relative_source).resolve()
+
+    if not source_in_repo.is_relative_to(repo_root) or not source_in_repo.is_file():
+        raise ValueError("Selected source file does not exist inside the repository.")
 
     container_name = f"repopilot-tests-{uuid.uuid4().hex[:12]}"
     output = bytearray()
     timed_out = False
     exit_code = None
 
-    # Temporary host directory is deleted automatically after the run.
     with tempfile.TemporaryDirectory(prefix="repopilot-tests-") as temp_dir:
         workspace = Path(temp_dir)
-        (workspace / filename).write_text(code, encoding="utf-8")
+
+        copied_files = _prepare_python_project(repo_root, workspace)
+
+        # Use the exact source content currently selected in the frontend.
+        destination = workspace / relative_source
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(code, encoding="utf-8")
+
         (workspace / "test_generated.py").write_text(tests, encoding="utf-8")
 
         command = [
@@ -103,6 +192,7 @@ def run_python_tests(
             "--workdir", "/workspace",
             "--env", "PYTHONDONTWRITEBYTECODE=1",
             "--env", "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+            "--env", "PYTHONPATH=/workspace",
             DOCKER_IMAGE,
             "python", "-m", "pytest",
             "-p", "no:cacheprovider",
@@ -146,7 +236,6 @@ def run_python_tests(
                 process.kill()
                 process.wait()
 
-            # Clean up even if the Docker CLI was interrupted.
             subprocess.run(
                 ["docker", "rm", "-f", container_name],
                 stdout=subprocess.DEVNULL,
@@ -160,9 +249,10 @@ def run_python_tests(
         output_text += "\n[Output truncated at 32 KB.]"
 
     return {
-        "filename": filename,
+        "filename": relative_source.as_posix(),
         "passed": exit_code == 0 and not timed_out,
         "exit_code": exit_code,
         "timed_out": timed_out,
+        "python_project_files_copied": copied_files,
         "output": output_text,
     }

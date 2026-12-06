@@ -4,6 +4,7 @@ import {
   Bot,
   CheckCircle2,
   Code2,
+  FlaskConical,
   FileCode2,
   FolderGit2,
   GitBranch,
@@ -26,8 +27,9 @@ import {
   type RepositoryFileContent,
   type RepositoryAnswer,
 } from './services/api'
-
-type Page = 'overview' | 'repositories' | 'ask' | 'reviews'
+import CodeReviewPage from './pages/CodeReviewPage'
+import TestingPage from './pages/TestingPage'
+type Page = 'overview' | 'repositories' | 'ask' | 'reviews' | 'testing'
 
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
@@ -222,6 +224,11 @@ export default function App() {
       id: 'ask' as Page,
       label: 'Ask Repository',
       icon: MessageSquare,
+    },   
+    {
+      id: 'testing' as Page,
+      label: 'Test Generation',
+      icon: FlaskConical,
     },
     {
       id: 'reviews' as Page,
@@ -230,14 +237,16 @@ export default function App() {
     },
   ]
 
-  const pageTitle =
+    const pageTitle =
     page === 'overview'
       ? 'Overview'
       : page === 'repositories'
         ? 'Repositories'
         : page === 'ask'
           ? 'Ask Repository'
-          : 'Code Reviews'
+          : page === 'reviews'
+            ? 'Code Reviews'
+            : 'Test Generation'
 
   return (
     <div className="flex min-h-screen bg-[var(--canvas)] text-[var(--text-primary)]">
@@ -820,31 +829,21 @@ export default function App() {
         )}
 
         {/* Code Reviews */}
-        {page === 'reviews' && (
-          <section className="rounded-xl border border-[var(--border)] bg-white p-8">
+{page === 'reviews' && (
+  <CodeReviewPage
+    selectedFile={selectedFile}
+    onOpenRepositories={() => setPage('repositories')}
+  />
+)}
 
-            <div className="mb-4 inline-flex rounded-xl bg-[var(--accent-soft)] p-3 text-[var(--accent)]">
-              <ShieldCheck size={24} />
-            </div>
-
-            <h3 className="text-lg font-semibold">
-              AI code reviews
-            </h3>
-
-            <p className="mt-2 max-w-xl text-sm leading-6 text-[var(--text-secondary)]">
-              The backend review endpoints already exist. The frontend
-              review workflow will be connected after the repository
-              explorer is complete.
-            </p>
-
-            <button
-              onClick={() => setPage('repositories')}
-              className="mt-5 rounded-lg bg-[var(--accent)] px-4 py-2.5 text-sm font-medium text-white hover:bg-[var(--accent-hover)]"
-            >
-              Open repository
-            </button>
-          </section>
-        )}
+{/* Test Generation */}
+{page === 'testing' && (
+  <TestingPage
+  selectedFile={selectedFile}
+  repositoryPath={connectedPath}
+  onOpenRepositories={() => setPage('repositories')}
+  />
+)}
 
       </main>
     </div>
