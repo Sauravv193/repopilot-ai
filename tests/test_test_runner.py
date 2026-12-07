@@ -7,45 +7,65 @@ import pytest
 from app.test_runner import run_python_tests
 
 
-def test_rejects_invalid_filename():
+def create_repo(tmp_path):
+    source = tmp_path / "example.py"
+    source.write_text("value = 1\n", encoding="utf-8")
+    return str(tmp_path)
+
+
+def test_rejects_invalid_filename(tmp_path):
+    repo_path = create_repo(tmp_path)
+
     with pytest.raises(ValueError, match="filename"):
         run_python_tests(
             filename="../malicious.py",
             code="print('hello')",
             generated_tests="def test_example():\n    assert True",
+            repo_path=repo_path,
         )
 
 
-def test_rejects_empty_source():
+def test_rejects_empty_source(tmp_path):
+    repo_path = create_repo(tmp_path)
+
     with pytest.raises(ValueError, match="Source code"):
         run_python_tests(
             filename="example.py",
             code=" ",
             generated_tests="def test_example():\n    assert True",
+            repo_path=repo_path,
         )
 
 
-def test_rejects_empty_tests():
+def test_rejects_empty_tests(tmp_path):
+    repo_path = create_repo(tmp_path)
+
     with pytest.raises(ValueError, match="Generated tests"):
         run_python_tests(
             filename="example.py",
             code="value = 1",
             generated_tests=" ",
+            repo_path=repo_path,
         )
 
 
-def test_rejects_oversized_source():
+def test_rejects_oversized_source(tmp_path):
+    repo_path = create_repo(tmp_path)
+
     with pytest.raises(ValueError, match="exceeds"):
         run_python_tests(
             filename="example.py",
             code="x" * 20_001,
             generated_tests="def test_example():\n    assert True",
+            repo_path=repo_path,
         )
 
 
 @patch("app.test_runner.subprocess.run")
 @patch("app.test_runner.subprocess.Popen")
-def test_reports_successful_execution(mock_popen, mock_cleanup):
+def test_reports_successful_execution(mock_popen, mock_cleanup, tmp_path):
+    repo_path = create_repo(tmp_path)
+
     process = mock_popen.return_value
     process.stdout = None
     process.wait.return_value = 0
@@ -57,7 +77,6 @@ def test_reports_successful_execution(mock_popen, mock_cleanup):
             self.args = args
 
         def start(self):
-            # Simulate an empty Docker output stream.
             pass
 
         def join(self, timeout=None):
@@ -68,6 +87,7 @@ def test_reports_successful_execution(mock_popen, mock_cleanup):
             filename="example.py",
             code="value = 1",
             generated_tests="def test_example():\n    assert True",
+            repo_path=repo_path,
         )
 
     assert result["passed"] is True
@@ -79,7 +99,9 @@ def test_reports_successful_execution(mock_popen, mock_cleanup):
 
 @patch("app.test_runner.subprocess.run")
 @patch("app.test_runner.subprocess.Popen")
-def test_reports_timeout(mock_popen, mock_cleanup):
+def test_reports_timeout(mock_popen, mock_cleanup, tmp_path):
+    repo_path = create_repo(tmp_path)
+
     process = mock_popen.return_value
     process.stdout = None
     process.wait.side_effect = [
@@ -103,6 +125,7 @@ def test_reports_timeout(mock_popen, mock_cleanup):
             filename="example.py",
             code="value = 1",
             generated_tests="def test_example():\n    assert True",
+            repo_path=repo_path,
         )
 
     assert result["passed"] is False

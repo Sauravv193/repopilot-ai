@@ -871,23 +871,6 @@ export default function App() {
   onOpenRepositories={() => setPage('repositories')}
   />
 )}
-{page === 'patches' && (
-  <PatchAssistantPage
-    selectedFile={selectedFile}
-    repositoryPath={connectedPath}
-    onOpenRepositories={() => setPage('repositories')}
-    onPatchApplied={async () => {
-      if (!selectedFile || !connectedPath) return
-
-      const updatedFile = await getRepositoryFile(
-        connectedPath,
-        selectedFile.filename,
-      )
-
-      setSelectedFile(updatedFile)
-    }}
-  />
-)}
       </main>
     </div>
   )
