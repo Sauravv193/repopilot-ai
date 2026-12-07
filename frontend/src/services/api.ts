@@ -103,6 +103,23 @@ export interface TestExecutionResponse {
   timed_out: boolean
   output: string
 }
+// AI patch generation types
+
+export interface GeneratedPatchResponse {
+  filename: string
+  replacement_code: string
+  diff: string
+  original_sha256: string
+}
+
+// AI patch application types
+
+export interface ApplyPatchResponse {
+  success: boolean
+  filename: string
+  message: string
+  new_sha256: string
+}
 
 // Backend health
 
@@ -274,6 +291,46 @@ export async function runGeneratedTests(
       filename,
       code,
       generated_tests: generatedTests,
+    },
+  )
+
+  return response.data
+}
+// Generate a proposed code patch
+
+export async function generateCodePatch(
+  path: string,
+  filename: string,
+  instruction: string,
+): Promise<GeneratedPatchResponse> {
+  const response = await api.post<GeneratedPatchResponse>(
+    '/ai/generate-patch',
+    {
+      path,
+      filename,
+      instruction,
+    },
+  )
+
+  return response.data
+}
+
+// Apply a patch after explicit user approval
+
+export async function applyCodePatch(
+  path: string,
+  filename: string,
+  replacementCode: string,
+  originalSha256: string,
+): Promise<ApplyPatchResponse> {
+  const response = await api.post<ApplyPatchResponse>(
+    '/ai/apply-patch',
+    {
+      path,
+      filename,
+      replacement_code: replacementCode,
+      original_sha256: originalSha256,
+      approved: true,
     },
   )
 

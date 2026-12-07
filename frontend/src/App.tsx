@@ -27,9 +27,10 @@ import {
   type RepositoryFileContent,
   type RepositoryAnswer,
 } from './services/api'
+import PatchAssistantPage from './pages/PatchAssistantPage'
 import CodeReviewPage from './pages/CodeReviewPage'
 import TestingPage from './pages/TestingPage'
-type Page = 'overview' | 'repositories' | 'ask' | 'reviews' | 'testing'
+type Page = 'overview' | 'repositories' | 'ask' | 'reviews' | 'testing'| 'patches'
 
 function formatSize(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
@@ -235,6 +236,11 @@ export default function App() {
       label: 'Code Reviews',
       icon: ShieldCheck,
     },
+    {
+      id: 'patches' as Page,
+      label: 'AI Patch Assistant',
+      icon: GitBranch,
+    },
   ]
 
     const pageTitle =
@@ -246,7 +252,12 @@ export default function App() {
           ? 'Ask Repository'
           : page === 'reviews'
             ? 'Code Reviews'
-            : 'Test Generation'
+            : page === 'testing'
+              ? 'Test Generation'
+              : page === 'patches'
+                ? 'AI Patch Assistant'
+                : 'Overview'
+              
 
   return (
     <div className="flex min-h-screen bg-[var(--canvas)] text-[var(--text-primary)]">
@@ -835,7 +846,23 @@ export default function App() {
     onOpenRepositories={() => setPage('repositories')}
   />
 )}
+{page === 'patches' && (
+  <PatchAssistantPage
+    selectedFile={selectedFile}
+    repositoryPath={connectedPath}
+    onOpenRepositories={() => setPage('repositories')}
+    onPatchApplied={async () => {
+      if (!selectedFile || !connectedPath) return
 
+      const updatedFile = await getRepositoryFile(
+        connectedPath,
+        selectedFile.filename,
+      )
+
+      setSelectedFile(updatedFile)
+    }}
+  />
+)}
 {/* Test Generation */}
 {page === 'testing' && (
   <TestingPage
@@ -844,7 +871,23 @@ export default function App() {
   onOpenRepositories={() => setPage('repositories')}
   />
 )}
+{page === 'patches' && (
+  <PatchAssistantPage
+    selectedFile={selectedFile}
+    repositoryPath={connectedPath}
+    onOpenRepositories={() => setPage('repositories')}
+    onPatchApplied={async () => {
+      if (!selectedFile || !connectedPath) return
 
+      const updatedFile = await getRepositoryFile(
+        connectedPath,
+        selectedFile.filename,
+      )
+
+      setSelectedFile(updatedFile)
+    }}
+  />
+)}
       </main>
     </div>
   )

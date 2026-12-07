@@ -1,5 +1,9 @@
 import logging
-
+import difflib
+import hashlib
+import os
+import stat
+import tempfile
 logger = logging.getLogger(__name__)
 
 from fastapi import FastAPI, HTTPException
@@ -13,6 +17,17 @@ from app.repository_embeddings import embed_repository_chunks
 from app.repository_storage import store_repository_embeddings
 from app.semantic_search import search_repository
 from app.test_runner import run_python_tests
+from app.java_test_runner import run_java_tests
+from app.agent.graph import run_agent
+from app.ai_service import (
+    explain_code,
+    answer_repository_question,
+    review_code,
+    review_code_structured,
+    generate_unit_tests,
+    generate_code_patch,
+)
+
 app = FastAPI(
     title="RepoPilot AI",
     description="An AI assistant for understanding and reviewing code",
@@ -40,6 +55,18 @@ class RunTestsRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=300)
     code: str = Field(min_length=1, max_length=20_000)
     generated_tests: str = Field(min_length=1, max_length=20_000)
+class GeneratePatchRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=1000)
+    filename: str = Field(min_length=1, max_length=300)
+    instruction: str = Field(min_length=1, max_length=2000)
+
+
+class ApplyPatchRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=1000)
+    filename: str = Field(min_length=1, max_length=300)
+    replacement_code: str = Field(min_length=1, max_length=100000)
+    original_sha256: str = Field(min_length=64, max_length=64)
+    approved: bool = False
 
 
 
@@ -119,7 +146,185 @@ def repository_file(path: str, filename: str):
             status_code=400,
             detail="Could not read the requested file."
         )
+PATCH_SUPPORTED_EXTENSIONS = {
+    ".py", ".java", ".js", ".jsx", ".ts", ".tsx"
+}
 
+
+def resolve_patch_target(repository_path: str, filename: str) -> tuple[Path, Path]:
+    root = Path(repository_path).resolve()
+
+    if not root.is_dir():
+        raise ValueError("Repository path is not a valid directory.")
+
+    target = (root / filename).resolve()
+
+    if not target.is_relative_to(root):
+        raise ValueError("File must be inside the selected repository.")
+
+    if not target.is_file():
+        raise ValueError("File not found.")
+
+    if target.suffix.lower() not in PATCH_SUPPORTED_EXTENSIONS:
+        raise ValueError("Unsupported source file type.")
+
+    if target.stat().st_size > 100_000:
+        raise ValueError("File exceeds the 100 KB patch limit.")
+
+    return root, target
+
+
+@app.post("/ai/generate-patch")
+def ai_generate_patch(request: GeneratePatchRequest):
+    try:
+        _, target = resolve_patch_target(
+            request.path,
+            request.filename,
+        )
+
+        original_bytes = target.read_bytes()
+        original_code = original_bytes.decode("utf-8")
+
+        replacement_code = generate_code_patch(
+            code=original_code,
+            filename=target.name,
+            instruction=request.instruction,
+        )
+
+        diff = "".join(
+            difflib.unified_diff(
+                original_code.splitlines(keepends=True),
+                replacement_code.splitlines(keepends=True),
+                fromfile=f"original/{request.filename}",
+                tofile=f"proposed/{request.filename}",
+            )
+        )
+
+        return {
+            "filename": request.filename,
+            "replacement_code": replacement_code,
+            "diff": diff,
+            "original_sha256": hashlib.sha256(original_bytes).hexdigest(),
+        }
+
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Source file is not valid UTF-8 text.",
+        ) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not read the requested source file.",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Patch generation failed")
+        raise HTTPException(
+            status_code=502,
+            detail="AI patch generation failed. Check the model/API configuration.",
+        ) from exc
+
+
+@app.post("/ai/apply-patch")
+def ai_apply_patch(request: ApplyPatchRequest):
+    if request.approved is not True:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit approval is required before applying a patch.",
+        )
+
+    if not all(c in "0123456789abcdefABCDEF" for c in request.original_sha256):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid original file hash.",
+        )
+
+    temporary_path = None
+
+    try:
+        _, target = resolve_patch_target(
+            request.path,
+            request.filename,
+        )
+
+        original_bytes = target.read_bytes()
+        current_hash = hashlib.sha256(original_bytes).hexdigest()
+
+        if current_hash != request.original_sha256.lower():
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "The source file has changed since this patch was generated. "
+                    "Generate a new patch before applying it."
+                ),
+            )
+
+        replacement_bytes = request.replacement_code.encode("utf-8")
+
+        if len(replacement_bytes) > 100_000:
+            raise HTTPException(
+                status_code=400,
+                detail="Replacement file exceeds the 100 KB limit.",
+            )
+
+        original_mode = stat.S_IMODE(target.stat().st_mode)
+
+        # Write the proposed content to a temporary file in the same directory.
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=".repopilot-patch-",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            temporary_file.write(replacement_bytes)
+            temporary_file.flush()
+            os.fsync(temporary_file.fileno())
+
+        os.chmod(temporary_path, original_mode)
+
+        # Check once more immediately before replacing the original file.
+        latest_bytes = target.read_bytes()
+        latest_hash = hashlib.sha256(latest_bytes).hexdigest()
+
+        if latest_hash != request.original_sha256.lower():
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "The source file changed while the patch was being prepared. "
+                    "No patch was applied."
+                ),
+            )
+
+        os.replace(temporary_path, target)
+        temporary_path = None
+
+        return {
+            "success": True,
+            "filename": request.filename,
+            "message": "Approved patch applied successfully.",
+            "new_sha256": hashlib.sha256(replacement_bytes).hexdigest(),
+        }
+
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        logger.exception("Patch application failed")
+        raise HTTPException(
+            status_code=500,
+            detail="Could not safely apply the approved patch.",
+        ) from exc
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove temporary patch file.")
 @app.get("/repository/contents")
 def repository_contents(path: str):
     try:
@@ -229,7 +434,12 @@ class CodeReviewRequest(BaseModel):
 class GenerateTestsRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=200)
     code: str = Field(min_length=1, max_length=20_000)
-
+class AgentRunRequest(BaseModel):
+    operation: str = Field(min_length=1, max_length=30)
+    path: str | None = Field(default=None, max_length=1000)
+    question: str | None = Field(default=None, max_length=2000)
+    filename: str | None = Field(default=None, max_length=300)
+    code: str | None = Field(default=None, max_length=20_000)
 
 @app.post("/ai/review")
 def ai_review(request: CodeReviewRequest):
@@ -269,16 +479,39 @@ def ai_generate_tests(request: GenerateTestsRequest):
 @app.post("/ai/run-tests")
 def run_generated_tests(request: RunTestsRequest):
     try:
-        return run_python_tests(
-            filename=request.filename,
-            code=request.code,
-            generated_tests=request.generated_tests,
-            repo_path=request.path,
+        filename = request.filename.lower()
+
+        if filename.endswith(".py"):
+            return run_python_tests(
+                filename=request.filename,
+                code=request.code,
+                generated_tests=request.generated_tests,
+                repo_path=request.path,
+            )
+
+        if filename.endswith(".java"):
+            return run_java_tests(
+                filename=request.filename,
+                code=request.code,
+                generated_tests=request.generated_tests,
+                repo_path=request.path,
+            )
+
+        raise ValueError(
+            "Test execution currently supports Python (.py) and Java (.java) files only."
         )
+
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        ) from exc
+
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=503,
+            detail=str(exc),
+        ) from exc   
 
 @app.post("/repository/review-file")
 def review_repository_file(path: str, filename: str):
@@ -405,6 +638,55 @@ def ai_review_structured(request: CodeReviewRequest):
         }
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+@app.post("/agent/run")
+def run_repository_agent(request: AgentRunRequest):
+    operation = request.operation.strip().lower()
+
+    if operation not in {"ask", "review", "generate_tests"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Operation must be ask, review, or generate_tests.",
+        )
+
+    if operation == "ask":
+        if not request.path or not request.question:
+            raise HTTPException(
+                status_code=400,
+                detail="Repository path and question are required for ask.",
+            )
+
+    else:
+        if not request.filename or not request.code:
+            raise HTTPException(
+                status_code=400,
+                detail="Filename and source code are required.",
+            )
+
+    try:
+        return run_agent({
+            "operation": operation,
+            "path": request.path or "",
+            "question": request.question or "",
+            "filename": request.filename or "",
+            "code": request.code or "",
+        })
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        ) from exc
+
+    except Exception:
+        logger.exception("LangGraph agent execution failed")
+        raise HTTPException(
+            status_code=502,
+            detail="Agent execution failed. Check server logs and AI configuration.",
+        )
+
+
+    
 class RepositoryChunksRequest(BaseModel):
     path: str = Field(min_length=1, max_length=1000)
     max_chunks: int = Field(default=100, ge=1, le=200)
